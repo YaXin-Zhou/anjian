@@ -1,0 +1,131 @@
+services:
+  # ==========================================================
+  # PostgreSQL 16 - 主数据库
+  # ==========================================================
+  postgres:
+    image: postgres:16.4-alpine3.20
+    container_name: anjian-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: anjian
+      POSTGRES_USER: anjian_app
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U anjian_app -d anjian"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # ==========================================================
+  # NocoDB - 日常CRUD操作界面
+  # ==========================================================
+  nocodb:
+    image: nocodb/nocodb:0.258.10
+    container_name: anjian-nocodb
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NC_DB: "pg://postgres:5432?u=anjian_app&p=${DB_PASSWORD}&d=anjian"
+      NC_AUTH_JWT_SECRET: ${JWT_SECRET}
+      NC_PORT: 8080
+      NC_PUBLIC_URL: "http://${TAILSCALE_IP:-localhost}:8080"
+      NC_SENTRY_DSN: ""
+      NC_DISABLE_TELE: "true"
+    volumes:
+      - nocodb_uploads:/usr/app/data/nc/uploads
+    ports:
+      - "127.0.0.1:8080:8080"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # ==========================================================
+  # Appsmith - 仪表盘和审批流程
+  # ==========================================================
+  appsmith:
+    image: appsmith/appsmith-ce:v1.50.0
+    container_name: anjian-appsmith
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APPSMITH_ENCRYPTION_PASSWORD: ${APPSMITH_ENCRYPTION_PASSWORD}
+      APPSMITH_ENCRYPTION_SALT: ${APPSMITH_ENCRYPTION_SALT}
+      APPSMITH_SUPERVISOR_PASSWORD: ${APPSMITH_SUPERVISOR_PASSWORD}
+      APPSMITH_SIGNUP_DISABLED: "true"
+    volumes:
+      - appsmith_stack:/appsmith-stacks
+    ports:
+      - "127.0.0.1:8081:80"
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  # ==========================================================
+  # Python 自动化脚本运行器
+  # ==========================================================
+  python-runner:
+    build:
+      context: ./python-automation
+      dockerfile: Dockerfile
+    container_name: anjian-runner
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql+psycopg2://anjian_app:${DB_PASSWORD}@postgres:5432/anjian"
+      UPLOADS_DIR: /app/uploads
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+    volumes:
+      - ./python-automation:/app:ro
+      - nocodb_uploads:/app/uploads:ro
+      - python_logs:/app/logs
+
+  # ==========================================================
+  # File Browser（可选）- 文件管理界面
+  # ==========================================================
+  filebrowser:
+    image: filebrowser/filebrowser:v2.31.2
+    container_name: anjian-files
+    restart: unless-stopped
+    environment:
+      FB_PORT: 8082
+      FB_BASEURL: "/files"
+    volumes:
+      - nocodb_uploads:/srv
+      - ./filebrowser/config:/config
+      - ./filebrowser/database.db:/database.db
+    ports:
+      - "127.0.0.1:8082:8082"
+    profiles:
+      - optional
+
+volumes:
+  postgres_data:
+    name: anjian_postgres_data
+  nocodb_uploads:
+    name: anjian_uploads
+  appsmith_stack:
+    name: anjian_appsmith_stack
+  python_logs:
+    name: anjian_python_logs
