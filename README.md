@@ -1,170 +1,284 @@
-# 案件管理系统
+<p align="center">
+  <h1 align="center">案件管理系统</h1>
+  <p align="center">消费金融借贷纠纷案件全流程管理 · 替代手工Excel</p>
+</p>
 
-消费金融借贷纠纷案件全流程管理。替代手工Excel，覆盖收案→立案→还款方案→回款核销→结案→对账全流程。
+<p align="center">
+  <img src="https://img.shields.io/badge/PostgreSQL-16-blue?logo=postgresql" alt="PostgreSQL">
+  <img src="https://img.shields.io/badge/Python-3.13-blue?logo=python" alt="Python">
+  <img src="https://img.shields.io/badge/Docker-29-blue?logo=docker" alt="Docker">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
+</p>
 
-## 技术栈
+## Overview
 
-| 层 | 技术 | 用途 |
-|---|---|---|
-| 前台 | NocoDB + Appsmith | 日常CRUD（类Excel）+ 仪表盘 |
-| 后台 | Python + APScheduler | 5个自动化脚本 |
-| 数据库 | PostgreSQL 16 | 全部业务数据 |
-| 部署 | Docker Compose | 群晖NAS，4个容器 |
-| 远程 | Tailscale | VPN加密访问 |
+A self-hosted case management system for consumer finance litigation firms handling 1,000+ small-amount lending disputes monthly. Replaces manual Excel workflows with a full lifecycle system: case intake → court filing → repayment plans → payment reconciliation → case closure → settlement reporting.
 
-## 快速开始
+- **Frontend**: NocoDB (CRUD, spreadsheet-like) + Appsmith (dashboards)
+- **Backend**: 5 Python automation scripts via APScheduler
+- **Database**: PostgreSQL 16 with triggers for business logic
+- **Deploy**: Docker Compose on Synology NAS, Tailscale VPN for remote access
+- **Data Sovereignty**: All data stays on your own hardware — no cloud, no third-party servers
 
-### 1. 环境要求
+## Table of Contents
 
-- Docker 29+ / Docker Compose v5+
-- Python 3.13+（本地调试用）
-- 群晖NAS DSM 7.x+（生产部署）
+- [Quick Start](#quick-start)
+- [Architecture](#architecture)
+- [Database Schema](#database-schema)
+- [Automation Scripts](#automation-scripts)
+- [Business Rules](#business-rules)
+- [Project Status](#project-status)
+- [Project Structure](#project-structure)
+- [Deployment](#deployment)
+- [Development](#development)
+- [Maintenance](#maintenance)
+- [Documentation](#documentation)
+- [License](#license)
 
-### 2. 本地启动
+## Quick Start
+
+### Prerequisites
+
+- Docker 29+ with Docker Compose v5+
+- Python 3.13+ (for local debugging only)
+- Synology NAS DSM 7.x+ (production deployment)
+
+### Local Development
 
 ```bash
-# 复制环境变量
-cp .env.example .env
-# 编辑 .env 填入随机密码（或直接生成）
-python -c "import secrets; print('DB_PASSWORD='+secrets.token_hex(16)); print('JWT_SECRET='+secrets.token_hex(32))"
+# Clone
+git clone <repo-url> anjian && cd anjian
 
-# 启动数据库和NocoDB
+# Generate secrets and start
+python -c "import secrets; print('DB_PASSWORD='+secrets.token_hex(16)); print('JWT_SECRET='+secrets.token_hex(32))" > .env
 docker compose up -d postgres nocodb
 
-# 浏览器打开 http://localhost:8080
+# Open http://localhost:8080
 ```
 
-### 3. 生产部署（群晖NAS）
+The database schema auto-initializes on first PostgreSQL start from `database/init/`.
+
+### Production (Synology NAS)
 
 ```bash
-# 复制项目到NAS
 scp -r . admin@<nas-ip>:/volume1/docker/anjian/
-
-# SSH进NAS
 ssh admin@<nas-ip>
 cd /volume1/docker/anjian/
 
-# 配置密码后启动全部服务
-nano .env
+# Edit .env with real passwords, then:
 docker compose up -d
 ```
 
-### 4. 本地调试Python脚本
-
-```bash
-cd python-automation
-pip install -r requirements.txt
-
-# 设置环境变量直连本地数据库
-$env:DATABASE_URL="postgresql+psycopg2://anjian_app:<密码>@localhost:5432/anjian"
-
-# 手动跑单个脚本
-python -c "from scripts.overdue_detection import run_overdue_detection; run_overdue_detection()"
-
-# 或启动调度器（全部5个定时任务）
-python scheduler.py
-```
-
-## 系统架构
+## Architecture
 
 ```
-浏览器 (Tailscale VPN)
-    ├── NocoDB :8080      ← 日常操作（案件/反馈/方案/回款/法院通讯录）
-    └── Appsmith :8081    ← 仪表盘（到期提醒/回款率/律师业绩）
+Users (Browser + Tailscale VPN)
+    │
+    ├── NocoDB :8080      Daily CRUD — cases, court feedback, repayment plans, payments
+    └── Appsmith :8081    Dashboards — due today, overdue, recovery rates, lawyer performance
 
-Docker容器 (群晖NAS)
-    ├── anjian-postgres    PostgreSQL 16 (127.0.0.1:5432)
-    ├── anjian-nocodb      NocoDB (127.0.0.1:8080)
-    ├── anjian-appsmith    Appsmith (127.0.0.1:8081)
-    └── anjian-runner      Python自动化脚本
+Docker Containers (Synology NAS, all ports bound to 127.0.0.1)
+    ├── anjian-postgres    PostgreSQL 16.4-alpine        (127.0.0.1:5432, 512MB limit)
+    ├── anjian-nocodb      NocoDB 0.258.10               (127.0.0.1:8080, 512MB limit)
+    ├── anjian-appsmith    Appsmith CE 1.50              (127.0.0.1:8081, 768MB limit)
+    └── anjian-runner      Python 3.13 + APScheduler     (internal only)
 ```
 
-## 数据库表（10张）
+| Layer | Technology | Purpose |
+|-------|-----------|---------|
+| Frontend | NocoDB | 90% of daily ops — CRUD tables, forms, file attachments, Kanban |
+| Frontend | Appsmith | 2 dashboard pages — due/overdue alerts, recovery statistics |
+| Backend | Python 3.13 + SQLAlchemy | 5 scheduled automation scripts |
+| Scheduler | APScheduler 3.11 | In-process job scheduling (no Redis/Celery needed) |
+| Database | PostgreSQL 16 | All business data, triggers enforce core logic |
+| VPN | Tailscale | Encrypted tunnel, no ports exposed to internet |
+| Storage | Docker named volumes | Files stored on NAS RAID, Hyper Backup daily |
 
-| 表 | 用途 | 核心字段 |
-|---|---|---|
-| users | 用户（3角色） | role: project_manager / lead_lawyer / assistant |
-| cases | 案件 | 借款人信息、合同金额、状态流转、分配律师 |
-| court_directory | 法院通讯录 | 支持基层法院+派出法庭+多联系方式 |
-| court_contacts | 法院联系人 | 一个法院可有多个联系人 |
-| court_feedback | 法院反馈共享池 | 认领→处理→邮寄 看板流程 |
-| repayment_plans | 还款方案（每行=一期） | plan_version分组，新方案自动失效旧方案 |
-| payments | 回款记录 | 待确认→已确认→冲销，自动匹配分期 |
-| case_assignments | 案件分配记录 | 支持改派，保留历史 |
-| notifications | 通知记录 | 到期/逾期/可结案提醒 |
-| operation_logs | 操作日志 | 只追加，完整审计追溯 |
+### Roles & Permissions
 
-## Python自动化（5个脚本）
+| Role | NocoDB Level | Access |
+|------|-------------|--------|
+| 项目经理 (Project Manager) | Workspace Creator | Full access, confirm payments, approve closures, view all reports |
+| 主办律师 (Lead Lawyer) | Editor (filtered views) | Own assigned cases only, enter repayment plans, initiate closure |
+| 公用助理 (Assistant) | Editor | All tables (shared pool), import cases, record feedback, enter payments |
 
-| 脚本 | 调度 | 功能 |
-|---|---|---|
-| `scheduled_scan.py` | 每日8:00 | 今日到期 / 已逾期 / 未来7天 → 生成通知 |
-| `overdue_detection.py` | 每3小时 | 计算逾期天数，更新overdue状态 |
-| `plan_override.py` | 每小时 | 方案覆盖一致性检查（DB触发器兜底） |
-| `closure_trigger.py` | 每6小时 | 检测还清 → 标记可结案 → 推送通知 |
-| `status_sync.py` | 每小时 | 上传→立案、有方案→还款中 状态同步 |
+## Database Schema
 
-## 业务规则（关键设计）
+10 tables with indexes, triggers, and stored procedures.
 
-- **方案覆盖**：同一合同号录入新方案，旧方案自动失效（PostgreSQL触发器保证）
-- **回款匹配**：录入回款自动建议匹配最早到期未还清分期（先到期先还）
-- **结案条件**：所有分期还清 + 回款总额≥方案总额 → 自动标记可结案
-- **身份证号**：重复仅警告不阻止（同一客户可能有多个案件）
-- **确认后修改**：回款确认后仅项目经理可冲销
-- **新方案>旧方案**：以手动录入的方案金额为准，原始欠款仅供参考
+| Table | Purpose | Key Design |
+|-------|---------|------------|
+| `users` | 3-role user management | `role`: project_manager / lead_lawyer / assistant |
+| `cases` | Case master data | Borrower info, contract amounts, status lifecycle, assigned lawyer |
+| `court_directory` | Court contact book | Basic courts + sub-courts, hierarchy via `parent_court_id` |
+| `court_contacts` | Per-court contacts | Multiple contacts per court, primary/active flags |
+| `court_feedback` | Shared task pool | Kanban flow: unclaimed → claimed → processing → completed → mailed |
+| `repayment_plans` | Installment plans | One row per installment, `plan_version` groups installments |
+| `payments` | Payment records | pending → confirmed → (corrected/cancelled), auto-matches installment |
+| `case_assignments` | Assignment history | Supports reassignment, retains history via `is_current` flag |
+| `notifications` | In-app notifications | Due/overdue/closure alerts, per-user with read/unread |
+| `operation_logs` | Audit trail | Append-only, every INSERT/UPDATE on key tables logged as JSONB |
 
-## 已完成 vs 待配置
+### Key Triggers (Database-enforced)
 
-### 已完成（代码层）
-- [x] 数据库完整Schema（10表 + 索引 + 触发器 + 权限函数）
-- [x] Docker Compose 4容器编排
-- [x] 5个Python自动化脚本 + APScheduler调度器
-- [x] 回款自动匹配逻辑
-- [x] Excel案件导入解析器（含身份证重复检测）
-- [x] 对账报表生成（甲方对账 + 律师业绩）
-- [x] 通知模块（数据库 + 邮件可选）
-- [x] 数据库备份脚本
-- [x] 单元测试
-- [x] 操作手册 + 管理手册
+- **Plan override**: Inserting a new plan for a contract auto-invalidates the old plan
+- **Plan versioning**: Auto-increments `plan_version` on insert
+- **Paid amount sync**: Confirming a payment auto-updates `repayment_plans.paid_amount`
+- **Auto `updated_at`**: Every table with `updated_at` gets a BEFORE UPDATE trigger
+- **Operation logging**: INSERT/UPDATE on cases, payments, plans, feedback auto-logged
 
-### 待配置（NocoDB/Appsmith Web界面）
-- [ ] NocoDB：中文表名/列名、下拉选项值
-- [ ] NocoDB：法院反馈Kanban看板视图
-- [ ] NocoDB：角色过滤视图（我的案件/待确认回款/未认领反馈）
-- [ ] NocoDB：表单录入页面（还款方案/回款录入）
-- [ ] Appsmith：首页仪表盘（到期/逾期/即将到期）
-- [ ] Appsmith：统计仪表盘（立案率/回款率/律师业绩）
-- [ ] 导入现有法院通讯录Excel数据
-- [ ] 导入委托方历史案件数据
+### Permission Functions
 
-## 目录结构
+- `confirm_payment(payment_id, user_id)` — Only project_manager can confirm
+- `cancel_payment(payment_id, user_id, reason)` — Only project_manager can cancel confirmed payments
+- `approve_closure(case_id, user_id)` — Only project_manager can approve closure
+- `claim_feedback(feedback_id, user_id)` — Anyone can claim unclaimed feedback
+
+## Automation Scripts
+
+All scripts run via APScheduler in a single Python process, backed by SQLAlchemy ORM.
+
+| Script | Schedule | Function |
+|--------|----------|----------|
+| `scheduled_scan.py` | Daily 08:00 CST | Scan due-today / overdue / next-7-days installments → create notifications |
+| `overdue_detection.py` | Every 3 hours | Calculate `overdue_days`, set `payment_status = 'overdue'` |
+| `plan_override.py` | Every 1 hour | Consistency check — ensure only one active plan per contract (DB trigger is primary) |
+| `closure_trigger.py` | Every 6 hours | Detect all-installments-paid + amount-met → mark `ready_to_close` |
+| `status_sync.py` | Every 1 hour | Sync case status: filing_uploaded → filed, has_plans → repaying |
+
+### Additional Modules
+
+- **`matcher/payment_matcher.py`** — Auto-suggests earliest unpaid installment for a payment (FIFO)
+- **`excel_importer/parser.py`** — Parses client Excel files with Chinese column headers
+- **`excel_importer/dedup.py`** — Detects duplicate ID numbers / contract numbers (warns, doesn't block)
+- **`reports/settlement_report.py`** — Generates 2 Excel reports: client settlement + lawyer performance
+- **`notifier/`** — DB-backed in-app notifications + optional SMTP email
+
+## Business Rules
+
+- **Plan Override**: For the same contract, a new repayment plan auto-invalidates the previous one. Enforced by PostgreSQL trigger — no Python dependency.
+- **Payment Matching**: When recording a payment, the system auto-suggests the earliest-due unpaid installment (FIFO). The project manager confirms or adjusts.
+- **Closure Condition**: All installments paid + total confirmed payments ≥ total plan amount → auto-flagged `ready_to_close`. Lawyer initiates, manager approves.
+- **Duplicate ID Numbers**: Warned but not blocked. Same borrower can have multiple cases.
+- **Payment Mutation**: After confirmation, only the project manager can cancel (correct) a payment. Canceled payments refund the matched installment's `paid_amount`.
+- **Manual Plans Trump Original Debt**: Repayment plans are manually entered (negotiated/settled amounts). The original loan amounts from the client Excel are for reference only.
+
+## Project Status
+
+### Done (Code Complete)
+
+- [x] Full database schema (10 tables + indexes + 5 triggers + 4 permission functions)
+- [x] Docker Compose with 4 services
+- [x] 5 Python automation scripts + APScheduler
+- [x] Payment auto-matching logic (FIFO)
+- [x] Excel case import parser with dedup detection
+- [x] Settlement report generator (client + lawyer)
+- [x] Notification module (DB + optional email)
+- [x] Automated backup script
+- [x] Unit tests (matcher, overdue, closure, import)
+- [x] Operations manual + Admin manual (Chinese)
+
+### To Do (NocoDB / Appsmith Web UI Configuration)
+
+- [ ] NocoDB: Chinese display names for tables and columns, dropdown option values
+- [ ] NocoDB: Court feedback Kanban board view
+- [ ] NocoDB: Role-filtered views (My Cases / Pending Payments / Unclaimed Feedback)
+- [ ] NocoDB: Data entry forms (repayment plan, payment recording)
+- [ ] Appsmith: Homepage dashboard (due today, overdue, upcoming 7 days)
+- [ ] Appsmith: Statistics dashboard (filing rate, recovery rate, lawyer performance)
+- [ ] Import existing court directory Excel data
+- [ ] Import historical case data from client Excel files
+
+## Project Structure
 
 ```
 anjian/
-├── docker-compose.yml           # 服务编排
-├── .env / .env.example          # 环境变量
+├── docker-compose.yml              # Service orchestration
+├── .env.example                     # Environment variable template
+├── .gitignore
 ├── database/init/
-│   ├── 001_schema.sql           # 建表+触发器+索引
-│   ├── 002_seed_data.sql        # 初始用户
-│   └── 003_permissions.sql      # 权限函数
+│   ├── 001_schema.sql               # Tables + triggers + indexes
+│   ├── 002_seed_data.sql            # Default users
+│   └── 003_permissions.sql          # Permission functions
 ├── python-automation/
-│   ├── scheduler.py             # APScheduler主入口
-│   ├── scripts/                 # 5个自动化脚本
-│   ├── matcher/                 # 回款匹配
-│   ├── notifier/                # 通知模块
-│   ├── excel_importer/          # Excel导入
-│   ├── models/                  # SQLAlchemy模型
-│   ├── reports/                 # 对账报表
-│   └── tests/                   # 单元测试
-├── backup/backup.sh             # 自动备份
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── scheduler.py                 # APScheduler entry point
+│   ├── config.py                    # Environment config
+│   ├── database.py                  # SQLAlchemy engine + session
+│   ├── scripts/                     # 5 automation scripts
+│   ├── matcher/                     # Payment auto-matching
+│   ├── notifier/                    # Notification module
+│   ├── excel_importer/              # Excel import + dedup
+│   ├── models/                      # SQLAlchemy ORM models
+│   ├── reports/                     # Settlement report generator
+│   └── tests/                       # Unit tests
+├── backup/backup.sh                 # Daily pg_dump script
 └── docs/
-    ├── 日常操作手册.md
-    └── 系统管理手册.md
+    ├── 日常操作手册.md              # Daily operations guide (Chinese)
+    └── 系统管理手册.md              # System admin guide (Chinese)
 ```
 
-## 维护
+## Deployment
 
-- **备份**：每日2:00自动pg_dump，保留30天
-- **监控**：`docker compose ps` 确认4个容器均为 Up/Healthy
-- **日志**：`docker logs anjian-runner --tail 50` 查看脚本执行情况
-- **更新**：`docker compose pull && docker compose up -d`（更新前先备份）
+### Requirements
+
+- Synology NAS with DSM 7.x+, Docker package installed, ≥ 4GB RAM
+- All 4 containers combined use ~2GB RAM
+- Tailscale native Synology package for remote access
+
+### Environment Variables
+
+| Variable | Description |
+|----------|-------------|
+| `DB_PASSWORD` | PostgreSQL password (32-char random) |
+| `JWT_SECRET` | NocoDB JWT secret (64-char random) |
+| `APPSMITH_ENCRYPTION_PASSWORD` | Appsmith encryption password |
+| `APPSMITH_ENCRYPTION_SALT` | Appsmith encryption salt |
+| `TAILSCALE_IP` | NAS Tailscale IP address |
+| `SMTP_*` | Optional email notification settings |
+
+### Backup Strategy
+
+- **Daily**: `pg_dump` via Synology Task Scheduler at 02:00, 30-day retention
+- **Files**: Synology Hyper Backup (incremental) of Docker volumes
+- **Monthly**: Keep one backup per month for 12 months
+
+## Development
+
+```bash
+cd python-automation
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Run a single script directly
+$env:DATABASE_URL="postgresql+psycopg2://anjian_app:<password>@localhost:5432/anjian"
+python -c "from scripts.overdue_detection import run_overdue_detection; run_overdue_detection()"
+
+# Run the full scheduler
+python scheduler.py
+
+# Run tests
+python -m pytest tests/ -v
+```
+
+## Maintenance
+
+| Task | Command |
+|------|---------|
+| Check status | `docker compose ps` |
+| View runner logs | `docker logs anjian-runner --tail 50` |
+| Manual DB backup | `docker exec anjian-postgres pg_dump -U anjian_app anjian \| gzip > backup.sql.gz` |
+| Restore DB | `gunzip -c backup.sql.gz \| docker exec -i anjian-postgres psql -U anjian_app -d anjian` |
+| Update images | `docker compose pull && docker compose up -d` (backup first) |
+| Check disk usage | `du -sh /volume1/docker/volumes/anjian_uploads/_data/` |
+
+## Documentation
+
+- [日常操作手册](docs/日常操作手册.md) — 6-phase workflow guide for all 3 roles
+- [系统管理手册](docs/系统管理手册.md) — Deployment, backup, troubleshooting
+
+## License
+
+MIT
